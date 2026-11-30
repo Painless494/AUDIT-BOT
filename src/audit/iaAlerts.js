@@ -5,8 +5,12 @@
 // the configured failure rate threshold within the configured window.
 //
 // Key accuracy safeguards:
-//   - Requires a minimum number of audits in the window before recommending.
-//     A nation with only 1 or 2 audit records can't be recommended — not
+//   - ONLY the silent daily audits count (not /grand_audit, /my_audit,
+//     scheduled reports and so on), and each calendar day counts ONCE, even
+//     if several audits were saved that day. So "7 audits" means 7 different
+//     days, and a nation that joined 5 days ago can never reach 7.
+//   - Requires a minimum number of days in the window before recommending.
+//     A nation with only 1 or 2 days of data can't be recommended — not
 //     enough data to be sure.
 //   - Uses a rate (e.g. 75% of audits failing) rather than a raw count, so
 //     a nation that improved recently doesn't get flagged.
@@ -38,14 +42,25 @@ function isOnCooldown(settings, nationId) {
   return Date.now() - new Date(lastAlerted).getTime() < cooldownMs;
 }
 
+// The daily-audit result for each calendar day in the window, oldest first.
+// If more than one daily record exists for a day, the later one is used.
+function dailyRecordsInWindow(auditHistory, nationId, windowStart) {
+  const byDay = new Map();
+  for (const r of auditHistory) {
+    if (!r || r.command !== "daily_audit") continue;
+    if (String(r.nationId) !== String(nationId)) continue;
+    if (!(new Date(r.date) >= windowStart)) continue;
+    byDay.set(String(r.date).slice(0, 10), r);
+  }
+  return [...byDay.entries()].sort((a, b) => a[0].localeCompare(b[0])).map(([, record]) => record);
+}
+
 function analyseNation(nationId, nationName, auditHistory, settings) {
   const config = settings.iaAlerts;
   const windowStart = getWindowStart(config.windowDays);
 
-  // Only look at audits within the configured window
-  const recentAudits = auditHistory.filter(
-    (r) => String(r.nationId) === String(nationId) && new Date(r.date) >= windowStart
-  );
+  // One daily-audit result per day, within the configured window
+  const recentAudits = dailyRecordsInWindow(auditHistory, nationId, windowStart);
 
   if (recentAudits.length < config.minAudits) {
     return { recommend: false, reason: "insufficient_data", auditCount: recentAudits.length };
@@ -237,7 +252,9 @@ async function runIaAlertsForGuild(client, guild, settings, guildId, { ignoreCoo
   // Kept separate so that a problem here can never stop the inactivity trigger below.
   try {
     const windowStart = getWindowStart(config.windowDays);
-    const recentHistory = (settings.auditHistory || []).filter((r) => r && new Date(r.date) >= windowStart);
+    const recentHistory = (settings.auditHistory || []).filter(
+      (r) => r && r.command === "daily_audit" && new Date(r.date) >= windowStart
+    );
 
     const nationMap = new Map();
     for (const record of recentHistory) {
@@ -266,7 +283,7 @@ async function runIaAlertsForGuild(client, guild, settings, guildId, { ignoreCoo
         .setColor(0xe74c3c)
         .setDescription(
           `**Nation:** ${nationName} (ID: ${nationId})\n` +
-            `**Failure rate:** ${analysis.failureRate}% (${analysis.failingCount}/${analysis.auditCount} audits failing)\n` +
+            `**Failure rate:** ${analysis.failureRate}% (${analysis.failingCount}/${analysis.auditCount} daily audit days failing)\n` +
             `**Window:** Last ${analysis.windowDays} days\n` +
             `**Average score:** ${analysis.avgScore}% | **Lowest:** ${analysis.lowestScore}%\n\n` +
             `**Recent trend (oldest → newest):**\n${analysis.recent10}\n\n` +
@@ -274,7 +291,7 @@ async function runIaAlertsForGuild(client, guild, settings, guildId, { ignoreCoo
             `View full history with \`/audit_history nation:${nationId}\``
         )
         .setFooter({
-          text: `Threshold: ${config.failureRateThreshold}% failure rate over ${config.windowDays} days (min ${config.minAudits} audits required)`
+          text: `Threshold: ${config.failureRateThreshold}% failure rate over ${config.windowDays} days (min ${config.minAudits} days of daily audits required)`
         });
 
       try {
@@ -312,4 +329,4 @@ async function runIaAlertsForGuild(client, guild, settings, guildId, { ignoreCoo
   return stats;
 }
 
-module.exports = { runIaAlertsForGuild };
+module.exports = { runIaAlertsForGuild, analyseNation };
