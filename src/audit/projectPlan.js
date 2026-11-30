@@ -335,5 +335,6 @@ module.exports = {
   getPlanEntries,
   fetchNationProjects,
   verifyProjectKeys,
-  buildRecommendations
+  buildRecommendations,
+  queryWithFieldHealing
 };
