@@ -13,7 +13,9 @@ function settingsLines(settings) {
   const target = resolveTarget(settings);
   const note = (own, fallback) => (own ? "" : fallback ? " *(from cooldown alerts)*" : "");
   return (
-    `**Project-buy alerts:** ${onOff(config.enabled)}\n` +
+    `**Alerts (master switch):** ${onOff(config.enabled)}\n` +
+    `**New projects:** ${onOff(config.projectEnabled)}\n` +
+    `**New cities:** ${onOff(config.cityEnabled)}\n` +
     `**Alert channel:** ${target.channelId ? `<#${target.channelId}>` : "Not set"}${note(config.channelId, target.channelId)}\n` +
     `**Role to ping:** ${target.roleId ? `<@&${target.roleId}>` : "None"}${note(config.roleId, target.roleId)}`
   );
@@ -23,6 +25,7 @@ function problems(settings) {
   const config = ensureConfig(settings);
   const list = [];
   if (!config.enabled) list.push("the alerts are OFF");
+  else if (!config.projectEnabled && !config.cityEnabled) list.push("both project and city alerts are OFF");
   if (!settings.alliance?.id) list.push("no alliance is set (use `/set_alliance`)");
   if (!resolveTarget(settings).channelId) list.push("no channel is set");
   return list.length > 0 ? `⚠️ Alerts won't be sent yet: ${list.join(", ")}.` : "";
@@ -40,12 +43,14 @@ module.exports = {
   minTier: "government",
   data: new SlashCommandBuilder()
     .setName("project_buy_alerts")
-    .setDescription("Get an instant alert whenever any alliance member builds a new project.")
+    .setDescription("Get an instant alert whenever any alliance member builds a new project or city.")
     .addSubcommand((sub) =>
       sub
         .setName("setup")
         .setDescription("Turn the alerts on or off and choose where they go.")
-        .addBooleanOption((opt) => opt.setName("enabled").setDescription("Turn project-buy alerts on or off"))
+        .addBooleanOption((opt) => opt.setName("enabled").setDescription("Master switch: turn all these alerts on or off"))
+        .addBooleanOption((opt) => opt.setName("project_alerts").setDescription("Alert when a member builds a project"))
+        .addBooleanOption((opt) => opt.setName("city_alerts").setDescription("Alert when a member builds a city"))
         .addChannelOption((opt) =>
           opt.setName("channel").setDescription("Where to post (default: the cooldown alerts channel)").addChannelTypes(ChannelType.GuildText)
         )
@@ -70,7 +75,11 @@ module.exports = {
       const role = interaction.options.getRole("role");
       const noPing = interaction.options.getBoolean("no_ping");
 
+      const project = interaction.options.getBoolean("project_alerts");
+      const city = interaction.options.getBoolean("city_alerts");
       if (enabled !== null) config.enabled = enabled;
+      if (project !== null) config.projectEnabled = project;
+      if (city !== null) config.cityEnabled = city;
       if (channel) config.channelId = channel.id;
       if (role) config.roleId = role.id;
       if (noPing === true) config.roleId = null;
@@ -81,10 +90,10 @@ module.exports = {
       await interaction.editReply({
         embeds: [
           new EmbedBuilder()
-            .setTitle("Project-Buy Alerts Updated")
+            .setTitle("Project & City Alerts Updated")
             .setColor(config.enabled ? 0x2ecc71 : 0xe74c3c)
             .setDescription(
-              `${settingsLines(live)}\n\nWhen any member builds a project, the bot posts within a few seconds.` +
+              `${settingsLines(live)}\n\nWhen any member builds a project or city, the bot posts within a few seconds.` +
                 (noPing === true && live.cooldownAlerts?.roleId ? "\n\nℹ️ No ping will be sent (the cooldown role is not used while this is set)." : "") +
                 (warning ? `\n\n${warning}` : "")
             )
@@ -111,7 +120,7 @@ module.exports = {
     if (warning) lines.push("", warning);
 
     await interaction.editReply({
-      embeds: [new EmbedBuilder().setTitle("🏗️ Project-Buy Alerts").setColor(0x3498db).setDescription(lines.join("\n"))]
+      embeds: [new EmbedBuilder().setTitle("🏗️ Project & City Alerts").setColor(0x3498db).setDescription(lines.join("\n"))]
     });
   }
 };
