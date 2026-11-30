@@ -1,6 +1,33 @@
-const { SlashCommandBuilder, EmbedBuilder } = require("discord.js");
+const {
+  SlashCommandBuilder,
+  EmbedBuilder,
+  ActionRowBuilder,
+  ButtonBuilder,
+  ButtonStyle,
+  StringSelectMenuBuilder,
+  MessageFlags
+} = require("discord.js");
 const { getAllianceNations, getAllianceName, resolveAllianceId } = require("../pnw");
+const { resolveGuildMember } = require("../audit/resolveDiscordUser");
 const { getSettings } = require("../db");
+
+// ---------------------------------------------------------------------------
+// Layout: one clearly separated block per nation, a few per page, with page
+// buttons and a "sort by" menu underneath.
+//
+//   01  Nation Name  🏖️
+//   👤 Leader  ·  💬 @DiscordUser
+//   🏙️ 24 cities  ·  🎂 112d old  ·  🌍 Europe
+//   🕒 Active 3 hours ago  ·  🤝 In alliance 40d
+//
+// ---------------------------------------------------------------------------
+
+const PER_PAGE = 6;
+const SESSION_MINUTES = 30;
+const MAX_SESSIONS = 60;
+const PREFIX = "memberlist:";
+const COLOR = 0x3498db;
+const DAY_MS = 86400000;
 
 const CONTINENT_NAMES = {
   na: "North America",
@@ -12,72 +39,173 @@ const CONTINENT_NAMES = {
   au: "Australia"
 };
 
+const SORTS = {
+  name: { label: "Name (A → Z)", emoji: "🔤", sort: (a, b) => a.nation.nation_name.localeCompare(b.nation.nation_name) },
+  cities: { label: "Cities (most first)", emoji: "🏙️", sort: (a, b) => b.nation.num_cities - a.nation.num_cities },
+  newest: { label: "Newest nations first", emoji: "🌱", sort: (a, b) => a.ageDays - b.ageDays },
+  oldest: { label: "Oldest nations first", emoji: "🏛️", sort: (a, b) => b.ageDays - a.ageDays },
+  joined: { label: "Recently joined alliance", emoji: "🤝", sort: (a, b) => (a.nation.alliance_seniority ?? 1e9) - (b.nation.alliance_seniority ?? 1e9) },
+  inactive: { label: "Longest inactive first", emoji: "💤", sort: (a, b) => (a.lastActiveMs ?? 0) - (b.lastActiveMs ?? 0) }
+};
+
 function continentName(code) {
   return CONTINENT_NAMES[(code || "").toLowerCase()] || code || "Unknown";
 }
 
 function ageInDays(dateString) {
-  const founded = new Date(dateString);
-  return Math.floor((Date.now() - founded.getTime()) / (1000 * 60 * 60 * 24));
+  const founded = new Date(dateString).getTime();
+  return Number.isNaN(founded) ? 0 : Math.floor((Date.now() - founded) / DAY_MS);
 }
 
-// Truncates and pads text to a fixed width so columns line up in a
-// monospace code block — this is what gives us a real "table" look
-// without Discord supporting actual HTML tables.
-function col(text, width) {
-  const str = String(text);
-  const trimmed = str.length > width - 1 ? str.slice(0, width - 2) + "…" : str;
-  return trimmed.padEnd(width);
+// Stops names/leaders from accidentally turning into bold, links, etc.
+function escapeMd(text) {
+  return String(text ?? "").replace(/[\\*_`~|\[\]()<>]/g, (c) => `\\${c}`);
 }
 
-const COLUMN_WIDTHS = { nation: 24, leader: 16, cities: 7, age: 8, continent: 14, status: 8 };
+function plural(n, one, many) {
+  return `${n} ${n === 1 ? one : many}`;
+}
 
-function buildHeader() {
-  return (
-    col("Nation", COLUMN_WIDTHS.nation) +
-    col("Leader", COLUMN_WIDTHS.leader) +
-    col("Cities", COLUMN_WIDTHS.cities) +
-    col("Age", COLUMN_WIDTHS.age) +
-    col("Continent", COLUMN_WIDTHS.continent) +
-    col("Status", COLUMN_WIDTHS.status)
+// ---------------------------------------------------------------------------
+// Building the text
+// ---------------------------------------------------------------------------
+
+// "link" is how to show the Discord account:
+//   { mention: "<@id>" }            found in this server
+//   { name: "username", missing }   typed on PnW but not found in this server
+//   {}                              nothing set on PnW
+function discordText(link) {
+  if (link.mention) return `💬 ${link.mention}`;
+  if (link.name) return `💬 \`${link.name}\` *(not in server)*`;
+  return "💬 *No Discord linked*";
+}
+
+function buildEntry(item, number, inactivityDays) {
+  const { nation, link, ageDays, lastActiveMs } = item;
+  const onVm = Number(nation.vacation_mode_turns) > 0;
+  const idle = lastActiveMs != null && (Date.now() - lastActiveMs) / DAY_MS > inactivityDays;
+  const badge = onVm ? "  🏖️ **VM**" : idle ? "  💤" : "";
+
+  const active = lastActiveMs != null ? `🕒 Active <t:${Math.floor(lastActiveMs / 1000)}:R>` : "🕒 Activity unknown";
+  const seniority = nation.alliance_seniority != null ? `🤝 In alliance **${nation.alliance_seniority}d**` : "🤝 —";
+
+  return [
+    `**\`${String(number).padStart(2, "0")}\`** [**${escapeMd(nation.nation_name)}**](https://politicsandwar.com/nation/id=${nation.id})${badge}`,
+    `👤 ${escapeMd(nation.leader_name)}  ·  ${discordText(link)}`,
+    `🏙️ **${plural(nation.num_cities, "city", "cities")}**  ·  🎂 **${ageDays}d** old  ·  🌍 ${continentName(nation.continent)}`,
+    `${active}  ·  ${seniority}`
+  ].join("\n");
+}
+
+function buildEmbed(session, page) {
+  const total = session.items.length;
+  const pages = Math.max(1, Math.ceil(total / PER_PAGE));
+  const start = page * PER_PAGE;
+  const slice = session.items.slice(start, start + PER_PAGE);
+
+  const summary =
+    `**${total}** members` +
+    `  ·  🏖️ **${session.vmCount}** on VM` +
+    `  ·  💤 **${session.idleCount}** inactive` +
+    (session.homeAlliance ? `  ·  ⚠️ **${session.noDiscordCount}** without Discord` : "");
+
+  const entries = slice.map((item, i) => buildEntry(item, start + i + 1, session.inactivityDays)).join("\n\n");
+
+  return new EmbedBuilder()
+    .setTitle(`👥 Member List — ${session.allianceName}`)
+    .setColor(COLOR)
+    .setDescription(`${summary}\n**Sorted by:** ${SORTS[session.sort].emoji} ${SORTS[session.sort].label}\n\n${entries}`)
+    .setFooter({ text: `Page ${page + 1} of ${pages}  ·  Members ${start + 1}–${Math.min(start + PER_PAGE, total)} of ${total}  ·  💤 = inactive ${session.inactivityDays}+ days` });
+}
+
+function buildComponents(session, page) {
+  const pages = Math.max(1, Math.ceil(session.items.length / PER_PAGE));
+  const id = (action) => `${PREFIX}${session.id}:${action}`;
+
+  const sortMenu = new ActionRowBuilder().addComponents(
+    new StringSelectMenuBuilder()
+      .setCustomId(id("sort"))
+      .setPlaceholder("Sort members by...")
+      .addOptions(
+        Object.entries(SORTS).map(([key, def]) => ({
+          label: def.label,
+          value: key,
+          emoji: def.emoji,
+          default: key === session.sort
+        }))
+      )
   );
-}
 
-function buildRow(nation) {
-  const status = nation.vacation_mode_turns > 0 ? "VM" : "";
-  return (
-    col(nation.nation_name, COLUMN_WIDTHS.nation) +
-    col(nation.leader_name, COLUMN_WIDTHS.leader) +
-    col(nation.num_cities, COLUMN_WIDTHS.cities) +
-    col(`${ageInDays(nation.date)}d`, COLUMN_WIDTHS.age) +
-    col(continentName(nation.continent), COLUMN_WIDTHS.continent) +
-    col(status, COLUMN_WIDTHS.status)
+  const nav = new ActionRowBuilder().addComponents(
+    new ButtonBuilder().setCustomId(id("first")).setEmoji("⏮️").setStyle(ButtonStyle.Secondary).setDisabled(page === 0),
+    new ButtonBuilder().setCustomId(id("prev")).setLabel("Back").setEmoji("◀️").setStyle(ButtonStyle.Primary).setDisabled(page === 0),
+    new ButtonBuilder().setCustomId(id("page")).setLabel(`${page + 1} / ${pages}`).setStyle(ButtonStyle.Secondary).setDisabled(true),
+    new ButtonBuilder().setCustomId(id("next")).setLabel("Next").setEmoji("▶️").setStyle(ButtonStyle.Primary).setDisabled(page >= pages - 1),
+    new ButtonBuilder().setCustomId(id("last")).setEmoji("⏭️").setStyle(ButtonStyle.Secondary).setDisabled(page >= pages - 1)
   );
+
+  return [sortMenu, nav];
 }
 
-// Splits rows into code-block-sized chunks (well under Discord's
-// 4096-character description limit per embed), repeating the header on
-// every page so each page is readable on its own.
-function chunkRows(rows, header, maxLength = 3400) {
-  const chunks = [];
-  let current = header;
-  for (const row of rows) {
-    if ((current + "\n" + row).length > maxLength) {
-      chunks.push(current);
-      current = header + "\n" + row;
-    } else {
-      current += "\n" + row;
+// ---------------------------------------------------------------------------
+// Remembering each list while people flip through it (in memory, 30 minutes)
+// ---------------------------------------------------------------------------
+
+const sessions = new Map();
+
+function newSession(data) {
+  const now = Date.now();
+  for (const [key, s] of sessions) if (s.expires < now) sessions.delete(key);
+  while (sessions.size >= MAX_SESSIONS) sessions.delete(sessions.keys().next().value); // drop the oldest
+
+  const id = `${now.toString(36)}${Math.random().toString(36).slice(2, 6)}`;
+  const session = { id, expires: now + SESSION_MINUTES * 60000, sort: "name", page: 0, ...data };
+  applySort(session, "name");
+  sessions.set(id, session);
+  return session;
+}
+
+function applySort(session, sortKey) {
+  session.sort = sortKey;
+  session.items.sort((a, b) => SORTS[sortKey].sort(a, b) || a.nation.nation_name.localeCompare(b.nation.nation_name));
+  session.page = 0;
+}
+
+// Runs `worker` over `list` a few at a time (so we don't flood Discord).
+async function mapWithLimit(list, limit, worker) {
+  let next = 0;
+  const runners = Array.from({ length: Math.min(limit, list.length) }, async () => {
+    while (next < list.length) {
+      const index = next++;
+      await worker(list[index], index);
     }
-  }
-  chunks.push(current);
-  return chunks;
+  });
+  await Promise.all(runners);
 }
+
+async function findDiscordLink(guild, nation, lookUp) {
+  const typedName = nation.discord ? String(nation.discord) : null;
+  if (!lookUp) return typedName ? { name: typedName } : {};
+  try {
+    const member = await resolveGuildMember(guild, nation);
+    if (member) return { mention: `<@${member.id}>` };
+  } catch (error) {
+    // treated as "not found" below
+  }
+  if (typedName || nation.discord_id) return { name: typedName || `ID ${nation.discord_id}` };
+  return {};
+}
+
+// ---------------------------------------------------------------------------
+// The command
+// ---------------------------------------------------------------------------
 
 module.exports = {
   minTier: "mentor",
+  buttonPrefix: PREFIX,
   data: new SlashCommandBuilder()
     .setName("member_list")
-    .setDescription("List every alliance member with their leader, age, continent, and VM status.")
+    .setDescription("List every alliance member with leader, Discord, cities, age, continent and activity.")
     .addStringOption((opt) =>
       opt.setName("alliance").setDescription("List a different alliance by ID, name, or link. Leave blank to use your home alliance.")
     ),
@@ -102,37 +230,106 @@ module.exports = {
       await interaction.editReply("❌ No alliance registered yet — run /set_alliance first, or provide an alliance.");
       return;
     }
-    const allianceName = targetAllianceId === settings.alliance.id
-      ? (settings.alliance.name || `Alliance ${targetAllianceId}`)
+    const homeAlliance = String(targetAllianceId) === String(settings.alliance.id);
+    const allianceName = homeAlliance
+      ? settings.alliance.name || `Alliance ${targetAllianceId}`
       : await getAllianceName(targetAllianceId);
 
-    await interaction.editReply("⏳ Building the member list...");
+    await interaction.editReply("⏳ Fetching the member list...");
 
     let members;
     try {
       const result = await getAllianceNations(targetAllianceId);
-      members = [...result.members].sort((a, b) => a.nation_name.localeCompare(b.nation_name));
+      members = result.members;
     } catch (error) {
       await interaction.editReply(`❌ Couldn't fetch alliance nations: ${error.message}`);
       return;
     }
-
-    const header = buildHeader();
-    const rows = members.map(buildRow);
-    const chunks = chunkRows(rows, header);
-
-    const embeds = chunks.map((chunk, idx) =>
-      new EmbedBuilder()
-        .setTitle(`Member List — ${allianceName} (Page ${idx + 1}/${chunks.length})`)
-        .setColor(0x3498db)
-        .setDescription("```\n" + chunk + "\n```")
-    );
-
-    // Discord allows max 10 embeds per message — send in batches if there's
-    // ever more pages than that (very large alliances).
-    const BATCH_SIZE = 10;
-    for (let i = 0; i < embeds.length; i += BATCH_SIZE) {
-      await interaction.followUp({ embeds: embeds.slice(i, i + BATCH_SIZE) });
+    if (members.length === 0) {
+      await interaction.editReply("That alliance has no members.");
+      return;
     }
+
+    // Match each nation to its Discord account (only for your own alliance,
+    // since other alliances' players are rarely in this server).
+    const items = members.map((nation) => {
+      const lastActive = new Date(nation.last_active).getTime();
+      return { nation, link: {}, ageDays: ageInDays(nation.date), lastActiveMs: Number.isNaN(lastActive) ? null : lastActive };
+    });
+
+    let done = 0;
+    await mapWithLimit(items, 6, async (item) => {
+      item.link = await findDiscordLink(interaction.guild, item.nation, homeAlliance);
+      done += 1;
+      if (homeAlliance && done % 25 === 0) {
+        interaction.editReply(`⏳ Matching Discord accounts... ${done}/${items.length}`).catch(() => {});
+      }
+    });
+
+    const inactivityDays = settings.iaAlerts?.inactivityDays ?? 8;
+    const session = newSession({
+      userId: interaction.user.id,
+      allianceName,
+      homeAlliance,
+      inactivityDays,
+      items,
+      vmCount: items.filter((i) => Number(i.nation.vacation_mode_turns) > 0).length,
+      idleCount: items.filter(
+        (i) => !(Number(i.nation.vacation_mode_turns) > 0) && i.lastActiveMs != null && (Date.now() - i.lastActiveMs) / DAY_MS > inactivityDays
+      ).length,
+      noDiscordCount: items.filter((i) => !i.link.mention).length
+    });
+
+    await interaction.editReply({ content: "", embeds: [buildEmbed(session, 0)], components: buildComponents(session, 0) });
+  },
+
+  // Page buttons: PREFIX + sessionId + ":" + first|prev|next|last
+  async handleButton(interaction) {
+    const [sessionId, action] = interaction.customId.slice(PREFIX.length).split(":");
+    const session = await checkSession(interaction, sessionId);
+    if (!session) return;
+
+    const pages = Math.max(1, Math.ceil(session.items.length / PER_PAGE));
+    if (action === "first") session.page = 0;
+    else if (action === "prev") session.page = Math.max(0, session.page - 1);
+    else if (action === "next") session.page = Math.min(pages - 1, session.page + 1);
+    else if (action === "last") session.page = pages - 1;
+
+    session.expires = Date.now() + SESSION_MINUTES * 60000;
+    await interaction.update({ embeds: [buildEmbed(session, session.page)], components: buildComponents(session, session.page) });
+  },
+
+  // The "Sort members by..." menu
+  async handleSelect(interaction) {
+    const [sessionId] = interaction.customId.slice(PREFIX.length).split(":");
+    const session = await checkSession(interaction, sessionId);
+    if (!session) return;
+
+    const choice = interaction.values?.[0];
+    if (SORTS[choice]) applySort(session, choice);
+    session.expires = Date.now() + SESSION_MINUTES * 60000;
+    await interaction.update({ embeds: [buildEmbed(session, session.page)], components: buildComponents(session, session.page) });
   }
 };
+
+// Makes sure the list still exists and that the person clicking is the one who asked for it.
+async function checkSession(interaction, sessionId) {
+  const session = sessions.get(sessionId);
+  if (!session || session.expires < Date.now()) {
+    await interaction.reply({
+      content: "⌛ This member list has expired. Run `/member_list` again to get a fresh one.",
+      flags: MessageFlags.Ephemeral
+    });
+    return null;
+  }
+  if (interaction.user.id !== session.userId) {
+    await interaction.reply({
+      content: "🔒 Only the person who ran this command can change pages. Run `/member_list` to get your own copy.",
+      flags: MessageFlags.Ephemeral
+    });
+    return null;
+  }
+  return session;
+}
+
+module.exports._test = { buildEmbed, buildComponents, newSession, applySort, buildEntry, SORTS, PER_PAGE };
