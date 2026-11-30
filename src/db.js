@@ -127,9 +127,9 @@ scores: {
     // here does not by itself enable any real fund movement yet.
     linkedApiKeys: {}, // { "nationId": { encrypted: "...", linkedAt: "isoDate" } }
     resourcePolicy: { upkeepBufferDays: 5 },
-    // Live "a member just built a project" alerts. Set up with
+    // Live "a member just built a project / city" alerts. Set up with
     // /project_buy_alerts. Channel/role fall back to the cooldown alerts ones.
-    projectBuyAlerts: { enabled: false, channelId: null, roleId: null },
+    projectBuyAlerts: { enabled: false, projectEnabled: true, cityEnabled: true, channelId: null, roleId: null },
     auditChannelId: null,
     roleMap: {}, // { "discordRoleId": "mentor" | "government" | "administrator" }
     auditHistory: [], // { nationId, nationName, date, score, pass, grade, command }
@@ -255,7 +255,7 @@ if (!settings.infraCapTiers) {
 }
 
 if (!settings.projectBuyAlerts) {
-  settings.projectBuyAlerts = { enabled: false, channelId: null, roleId: null };
+  settings.projectBuyAlerts = { enabled: false, projectEnabled: true, cityEnabled: true, channelId: null, roleId: null };
   migrated = true;
 }
 
