@@ -5,6 +5,7 @@ const {
   ButtonBuilder,
   ButtonStyle,
   StringSelectMenuBuilder,
+  ComponentType,
   MessageFlags
 } = require("discord.js");
 const { getAllianceNations, getAllianceName, resolveAllianceId } = require("../pnw");
@@ -280,7 +281,30 @@ module.exports = {
       noDiscordCount: items.filter((i) => !i.link.mention).length
     });
 
-    await interaction.editReply({ content: "", embeds: [buildEmbed(session, 0)], components: buildComponents(session, 0) });
+    const message = await interaction.editReply({ content: "", embeds: [buildEmbed(session, 0)], components: buildComponents(session, 0) });
+
+    // The sort menu listens on this message itself, so it works without any
+    // special handling elsewhere in the bot. (Page buttons are handled by
+    // handleButton below, through the bot's normal button routing.)
+    try {
+      const collector = message.createMessageComponentCollector({
+        componentType: ComponentType.StringSelect,
+        idle: SESSION_MINUTES * 60000,
+        filter: (i) => i.customId.startsWith(`${PREFIX}${session.id}:`)
+      });
+      collector.on("collect", async (i) => {
+        try {
+          await changeSort(i, session.id);
+        } catch (error) {
+          console.error("[member_list] Sort menu error:", error);
+          if (!i.replied && !i.deferred) {
+            await i.reply({ content: "⚠️ Something went wrong. Please try again.", flags: MessageFlags.Ephemeral }).catch(() => {});
+          }
+        }
+      });
+    } catch (error) {
+      console.error("[member_list] Couldn't start the sort menu listener:", error.message);
+    }
   },
 
   // Page buttons: PREFIX + sessionId + ":" + first|prev|next|last
@@ -297,20 +321,19 @@ module.exports = {
 
     session.expires = Date.now() + SESSION_MINUTES * 60000;
     await interaction.update({ embeds: [buildEmbed(session, session.page)], components: buildComponents(session, session.page) });
-  },
-
-  // The "Sort members by..." menu
-  async handleSelect(interaction) {
-    const [sessionId] = interaction.customId.slice(PREFIX.length).split(":");
-    const session = await checkSession(interaction, sessionId);
-    if (!session) return;
-
-    const choice = interaction.values?.[0];
-    if (SORTS[choice]) applySort(session, choice);
-    session.expires = Date.now() + SESSION_MINUTES * 60000;
-    await interaction.update({ embeds: [buildEmbed(session, session.page)], components: buildComponents(session, session.page) });
   }
 };
+
+// The "Sort members by..." menu
+async function changeSort(interaction, sessionId) {
+  const session = await checkSession(interaction, sessionId);
+  if (!session) return;
+
+  const choice = interaction.values?.[0];
+  if (SORTS[choice]) applySort(session, choice);
+  session.expires = Date.now() + SESSION_MINUTES * 60000;
+  await interaction.update({ embeds: [buildEmbed(session, session.page)], components: buildComponents(session, session.page) });
+}
 
 // Makes sure the list still exists and that the person clicking is the one who asked for it.
 async function checkSession(interaction, sessionId) {
