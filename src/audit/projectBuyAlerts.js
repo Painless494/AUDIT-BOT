@@ -2,15 +2,19 @@
 //
 // The logic for "tell us the moment a member builds a project":
 //   - fetchAllianceProjectState  one full snapshot of every member's projects
-//   - detectNewProjects          compares a nation now vs. what we remembered
-//   - postProjectBuyAlert        sends the Discord message
+//   - detectChanges              compares a nation now vs. what we remembered
+//                                (new projects and/or a new city)
+//   - postProjectBuyAlert        sends the "new project" Discord message
+//   - postCityBuyAlert           sends the "new city" Discord message
 //
 // How it works with the live feed (see projectBuyWatcher.js): the game pushes
 // a "nation updated" event the instant a nation changes. If that nation now
 // has a project it didn't have before, we post straight away. A slower
 // periodic snapshot runs as a safety net in case the live connection dropped.
 //
-// Settings live in settings.projectBuyAlerts: { enabled, channelId, roleId }.
+// Settings live in settings.projectBuyAlerts:
+//   { enabled, projectEnabled, cityEnabled, channelId, roleId }
+//   enabled = master switch; projectEnabled / cityEnabled pick which alerts.
 // Channel and role fall back to the /cooldown_alerts ones when left unset, so
 // these alerts land in the same place the cooldown alerts already do.
 
@@ -23,7 +27,7 @@ const COOLDOWN_HOURS = 120 * 2; // project cooldown: 120 turns x 2h = 10 days
 const FRESH_TURNS = 12; // a project older than this (24h) is never announced as "new"
 
 function ensureConfig(settings) {
-  const merged = { enabled: false, channelId: null, roleId: null, ...(settings.projectBuyAlerts || {}) };
+  const merged = { enabled: false, projectEnabled: true, cityEnabled: true, channelId: null, roleId: null, ...(settings.projectBuyAlerts || {}) };
   settings.projectBuyAlerts = merged;
   return merged;
 }
@@ -59,11 +63,17 @@ function builtKeys(nation) {
   return sawAny ? keys : null;
 }
 
-function rememberedEntry(nation, keys) {
+// What we remember about a nation. Anything the latest data didn't include
+// is carried over from what we knew before (so a partial live event can't
+// wipe the picture).
+function rememberedEntry(nation, keys, before = null) {
+  const num = (value, fallback) => (value == null || value === "" || !Number.isFinite(Number(value)) ? (fallback ?? null) : Number(value));
   return {
-    name: nation.nation_name,
-    keys: [...keys].sort(),
-    turns: nation.turns_since_last_project == null ? null : Number(nation.turns_since_last_project)
+    name: nation.nation_name || before?.name,
+    keys: keys ? [...keys].sort() : before?.keys || [],
+    turns: num(nation.turns_since_last_project, before?.turns),
+    cities: num(nation.num_cities, before?.cities),
+    turnsCity: num(nation.turns_since_last_city, before?.turnsCity)
   };
 }
 
@@ -76,7 +86,7 @@ async function fetchAllianceProjectState(allianceId) {
     query AllianceProjects($alliance: [Int], $page: Int) {
       nations(alliance_id: $alliance, first: 50, page: $page) {
         paginatorInfo { hasMorePages }
-        data { id nation_name num_cities alliance_id alliance_position vacation_mode_turns turns_since_last_project projects ${fields.join(" ")} }
+        data { id nation_name num_cities alliance_id alliance_position vacation_mode_turns turns_since_last_project turns_since_last_city projects ${fields.join(" ")} }
       }
     }`;
 
@@ -101,7 +111,7 @@ async function fetchAllianceProjectState(allianceId) {
 
 // One nation, fresh from the API (used when a live event didn't include project info).
 async function fetchOneNation(nationId) {
-  const build = (fields) => `query OneNation($id: [Int]) { nations(id: $id, first: 1) { data { id nation_name num_cities alliance_id turns_since_last_project projects ${fields.join(" ")} } } }`;
+  const build = (fields) => `query OneNation($id: [Int]) { nations(id: $id, first: 1) { data { id nation_name num_cities alliance_id turns_since_last_project turns_since_last_city projects ${fields.join(" ")} } } }`;
   const { data, fieldFor: used } = await queryWithFieldHealing(build, PROJECTS.map((p) => p.key), { id: [Number(nationId)] });
   for (const key of Object.keys(fieldFor)) if (used[key]) fieldFor[key] = used[key];
   return data?.nations?.data?.[0] || null;
@@ -112,19 +122,25 @@ async function fetchOneNation(nationId) {
 // ---------------------------------------------------------------------------
 
 // state: the guild's remembered { nations }. Returns
-//   { status: "new",       projects: [keys], keys }   - built something new
-//   { status: "unchanged", keys }                      - nothing new
-//   { status: "unknown" }                              - this object has no project info
-//   { status: "first" }                                - we weren't tracking this nation yet
+//   { status: "first" }      we weren't tracking this nation yet
+//   { status: "unknown" }    this object has neither project nor city info
+//   { status: "unchanged" }  nothing new
+//   { status: "new", projects: [keys], city: { from, to } | null }
+// Always includes keys (Set or null) and cities (number or null) as seen now.
 // It does NOT change the state; the caller does that after deciding.
-function detectNewProjects(state, nation) {
+function detectChanges(state, nation) {
   const keys = builtKeys(nation);
-  if (!keys) return { status: "unknown" };
+  const cities = nation.num_cities == null ? null : Number(nation.num_cities);
   const before = state.nations[String(nation.id)];
-  if (!before) return { status: "first", keys };
+  if (!keys && cities == null) return { status: "unknown", keys, cities };
+  if (!before) return { status: "first", keys, cities };
+
   const had = new Set(before.keys);
-  const added = [...keys].filter((key) => !had.has(key));
-  return added.length > 0 ? { status: "new", projects: added, keys } : { status: "unchanged", keys };
+  const projects = keys ? [...keys].filter((key) => !had.has(key)) : [];
+  const city = cities != null && before.cities != null && cities > before.cities ? { from: before.cities, to: cities } : null;
+  return projects.length > 0 || city
+    ? { status: "new", projects, city, keys, cities }
+    : { status: "unchanged", projects: [], city: null, keys, cities };
 }
 
 // ---------------------------------------------------------------------------
@@ -135,14 +151,32 @@ function nationUrl(id) {
   return `https://politicsandwar.com/nation/id=${id}`;
 }
 
-async function postProjectBuyAlert(client, guildId, settings, nation, projectKeys, { live }) {
+// Sends one embed to the alert channel (pinging the role if one is set).
+async function sendAlert(client, guildId, settings, embed) {
   const guild = client.guilds.cache.get(guildId);
   if (!guild) return false;
   const { channelId, roleId } = resolveTarget(settings);
   if (!channelId) return false;
   const channel = guild.channels.cache.get(channelId);
   if (!channel) return false;
+  try {
+    await channel.send(
+      roleId
+        ? { content: `<@&${roleId}>`, embeds: [embed], allowedMentions: { roles: [roleId] } }
+        : { embeds: [embed] }
+    );
+    return true;
+  } catch (error) {
+    console.error(`[projectBuy] Couldn't post in channel ${channelId}:`, error.message);
+    return false;
+  }
+}
 
+function footer(live) {
+  return live ? "Live alert · manage with /project_buy_alerts" : "Caught by the periodic check (not live) · /project_buy_alerts";
+}
+
+async function postProjectBuyAlert(client, guildId, settings, nation, projectKeys, { live }) {
   const plan = new Set(getPlanEntries(settings).map((entry) => entry.key));
   const names = projectKeys.map((key) => {
     const name = projectByKey(key)?.name ?? key;
@@ -163,19 +197,27 @@ async function postProjectBuyAlert(client, guildId, settings, nation, projectKey
     .setColor(0x3498db)
     .setDescription(lines.join("\n"))
     .setTimestamp()
-    .setFooter({ text: live ? "Live alert · manage with /project_buy_alerts" : "Caught by the periodic check (not live) · /project_buy_alerts" });
+    .setFooter({ text: footer(live) });
+  return sendAlert(client, guildId, settings, embed);
+}
 
-  try {
-    await channel.send(
-      roleId
-        ? { content: `<@&${roleId}>`, embeds: [embed], allowedMentions: { roles: [roleId] } }
-        : { embeds: [embed] }
-    );
-    return true;
-  } catch (error) {
-    console.error(`[projectBuy] Couldn't post in channel ${channelId}:`, error.message);
-    return false;
-  }
+async function postCityBuyAlert(client, guildId, settings, nation, city, { live }) {
+  const readyAt = Math.floor((Date.now() + COOLDOWN_HOURS * 3600000) / 1000);
+  const gained = city.to - city.from;
+  const lines = [
+    `[${nation.nation_name}](${nationUrl(nation.id)}) just ${gained > 1 ? `built ${gained} cities` : "built a city"}:`,
+    `• **C${city.from} → C${city.to}**`,
+    "",
+    `**Next city available:** <t:${readyAt}:R>`
+  ];
+
+  const embed = new EmbedBuilder()
+    .setTitle("🏙️ New city built")
+    .setColor(0x9b59b6)
+    .setDescription(lines.join("\n"))
+    .setTimestamp()
+    .setFooter({ text: footer(live) });
+  return sendAlert(client, guildId, settings, embed);
 }
 
 module.exports = {
@@ -186,6 +228,7 @@ module.exports = {
   rememberedEntry,
   fetchAllianceProjectState,
   fetchOneNation,
-  detectNewProjects,
-  postProjectBuyAlert
+  detectChanges,
+  postProjectBuyAlert,
+  postCityBuyAlert
 };

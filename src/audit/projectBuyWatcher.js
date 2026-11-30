@@ -3,12 +3,12 @@
 // Runs the live "member built a project" alerts in the background.
 //
 //   LIVE PATH   the game pushes every nation change; if a tracked member now
-//               has a project they didn't before, we post within ~1-2 seconds.
+//               has a project or city they didn't before, we post within ~1-2 seconds.
 //   SAFETY NET  a full snapshot of the alliance every 15 minutes (every 3 if
 //               the live connection is down) catches anything that was missed
 //               and keeps our "before" picture accurate.
 //
-// A project is only ever announced once: our remembered picture is updated
+// A purchase is only ever announced once: our remembered picture is updated
 // BEFORE the message is sent, so the live path and the safety net can't both
 // announce the same project.
 
@@ -22,8 +22,9 @@ const {
   rememberedEntry,
   fetchAllianceProjectState,
   fetchOneNation,
-  detectNewProjects,
-  postProjectBuyAlert
+  detectChanges,
+  postProjectBuyAlert,
+  postCityBuyAlert
 } = require("./projectBuyAlerts");
 
 const MAINTAIN_EVERY_MS = 60 * 1000;
@@ -67,26 +68,38 @@ function scheduleSave(ctx) {
   }, 3000);
 }
 
-// Announce, with the remembered picture already updated. If the message can't
-// be sent, put the picture back so the safety net tries again.
-async function announce(ctx, nation, newKeys, live) {
+// Announce, with the remembered picture already updated. If a message can't
+// be sent, put that part of the picture back so the safety net tries again.
+// Projects and cities are separate messages; either can be switched off, in
+// which case the change is just remembered quietly.
+async function announce(ctx, nation, changes, live) {
   const id = String(nation.id);
   const settings = getSettings(ctx.guildId);
+  const config = ensureConfig(settings);
   const previous = ctx.state.nations[id];
-  const keys = new Set(previous ? previous.keys : []);
-  newKeys.forEach((key) => keys.add(key));
-  ctx.state.nations[id] = rememberedEntry(nation, keys);
+  const keys = new Set(previous.keys);
+  (changes.projects || []).forEach((key) => keys.add(key));
+  ctx.state.nations[id] = rememberedEntry(nation, keys, previous);
   scheduleSave(ctx);
 
-  const sent = await postProjectBuyAlert(clientRef, ctx.guildId, settings, nation, newKeys, { live });
-  if (sent) {
-    status.alerts += 1;
-    return true;
+  let projectOk = true;
+  let cityOk = true;
+  if (changes.projects?.length > 0 && config.projectEnabled) {
+    projectOk = await postProjectBuyAlert(clientRef, ctx.guildId, settings, nation, changes.projects, { live });
+    if (projectOk) status.alerts += 1;
   }
-  if (previous) ctx.state.nations[id] = previous;
-  else delete ctx.state.nations[id];
-  scheduleSave(ctx);
-  return false;
+  if (changes.city && config.cityEnabled) {
+    cityOk = await postCityBuyAlert(clientRef, ctx.guildId, settings, nation, changes.city, { live });
+    if (cityOk) status.alerts += 1;
+  }
+
+  const current = ctx.state.nations[id];
+  if (current) {
+    if (!projectOk) current.keys = previous.keys;
+    if (!cityOk) current.cities = previous.cities;
+  }
+  if (!projectOk || !cityOk) scheduleSave(ctx);
+  return projectOk && cityOk;
 }
 
 // ---------------------------------------------------------------------------
@@ -100,35 +113,47 @@ async function handleLiveNation(ctx, payload) {
   if (payload.alliance_id != null && String(payload.alliance_id) !== String(ctx.allianceId)) return;
 
   let nation = payload;
-  let detection = detectNewProjects(ctx.state, nation);
+  let detection = detectChanges(ctx.state, nation);
 
-  // The event didn't say which projects the nation has. If its project timer
-  // just reset, it bought something: ask the game for the details.
-  if (detection.status === "unknown") {
-    const turns = Number(nation.turns_since_last_project);
-    if (!Number.isFinite(turns)) return;
-    const dropped = before.turns != null && turns < before.turns;
-    if (!dropped) {
-      if (before.turns !== turns) { before.turns = turns; scheduleSave(ctx); }
-      return;
-    }
+  // Did a purchase timer just reset (it counts turns since the last buy)?
+  const dropped = (now, was) => {
+    const value = Number(now);
+    return now != null && Number.isFinite(value) && was != null && value < was;
+  };
+  const projectTimerReset = dropped(nation.turns_since_last_project, before.turns);
+  const cityTimerReset = dropped(nation.turns_since_last_city, before.turnsCity);
+
+  // The event didn't say what the nation has now, but a timer reset shows it
+  // bought something: ask the game for the details.
+  const missingProjectInfo = !detection.keys && projectTimerReset;
+  const missingCityInfo = detection.cities == null && cityTimerReset;
+  if (missingProjectInfo || missingCityInfo) {
     if (ctx.refetching.has(id)) return;
     ctx.refetching.add(id);
     try {
       const fetched = await fetchOneNation(id);
       if (!fetched) return;
       nation = { ...payload, ...fetched };
-      detection = detectNewProjects(ctx.state, nation);
+      detection = detectChanges(ctx.state, nation);
     } finally {
       ctx.refetching.delete(id);
     }
   }
 
+  if (detection.status === "unknown") {
+    // Nothing useful, but keep the timers current for the next comparison.
+    if (nation.turns_since_last_project != null || nation.turns_since_last_city != null) {
+      ctx.state.nations[id] = rememberedEntry(nation, null, ctx.state.nations[id]);
+      scheduleSave(ctx);
+    }
+    return;
+  }
+
   ctx.liveTouched.set(id, Date.now());
   if (detection.status === "new") {
-    await announce(ctx, nation, detection.projects, true);
-  } else if (detection.status === "unchanged" || detection.status === "first") {
-    ctx.state.nations[id] = rememberedEntry(nation, detection.keys);
+    await announce(ctx, nation, detection, true);
+  } else {
+    ctx.state.nations[id] = rememberedEntry(nation, detection.keys, ctx.state.nations[id]);
     scheduleSave(ctx);
   }
 }
@@ -164,17 +189,30 @@ async function syncGuild(ctx) {
     seen.add(id);
     if ((ctx.liveTouched.get(id) || 0) > startedAt) continue; // a live event is newer than this snapshot
 
-    const detection = detectNewProjects(ctx.state, nation);
+    const detection = detectChanges(ctx.state, nation);
     if (detection.status === "unknown") continue;
     if (detection.status === "new" && !silent) {
-      const turns = nation.turns_since_last_project == null ? null : Number(nation.turns_since_last_project);
-      if (turns != null && turns <= FRESH_TURNS) {
-        await announce(ctx, nation, detection.projects, false);
-        late += 1;
+      // Only announce purchases that are recent; older ones are just remembered.
+      const recent = (value) => value != null && Number(value) <= FRESH_TURNS;
+      const fresh = {
+        ...detection,
+        projects: recent(nation.turns_since_last_project) ? detection.projects : [],
+        city: recent(nation.turns_since_last_city) ? detection.city : null
+      };
+      if (fresh.projects.length > 0 || fresh.city) {
+        await announce(ctx, nation, fresh, false);
+        late += (fresh.projects.length > 0 ? 1 : 0) + (fresh.city ? 1 : 0);
+        // Anything we chose not to announce still needs remembering.
+        if (fresh.projects.length !== detection.projects.length || (detection.city && !fresh.city)) {
+          const cur = ctx.state.nations[id];
+          const keys = new Set([...(cur?.keys || []), ...detection.projects]);
+          ctx.state.nations[id] = rememberedEntry(nation, keys, cur);
+          if (detection.city && !fresh.city) ctx.state.nations[id].cities = detection.cities;
+        }
         continue;
       }
     }
-    ctx.state.nations[id] = rememberedEntry(nation, detection.keys);
+    ctx.state.nations[id] = rememberedEntry(nation, detection.keys, ctx.state.nations[id]);
   }
   for (const id of Object.keys(ctx.state.nations)) {
     if (!seen.has(id)) delete ctx.state.nations[id]; // left the alliance
@@ -249,7 +287,7 @@ async function maintain() {
       if (Date.now() - ctx.lastSyncMs < interval) continue;
       try {
         const result = await syncGuild(ctx);
-        if (result.late > 0) console.log(`[projectBuy] Periodic check announced ${result.late} missed project(s) in ${ctx.guildId}.`);
+        if (result.late > 0) console.log(`[projectBuy] Periodic check announced ${result.late} missed purchase(s) in ${ctx.guildId}.`);
       } catch (error) {
         status.lastError = error.message;
         ctx.lastSyncMs = Date.now(); // don't hammer the API if it's failing
