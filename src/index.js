@@ -3,6 +3,9 @@
 // This is the file that actually starts the bot. Run it with:
 //     npm start
 //
+// Install any missing packages before anything else is loaded.
+require("./ensureDependencies").ensureDependencies();
+
 require("dotenv").config();
 const { Client, GatewayIntentBits, MessageFlags } = require("discord.js");
 const { loadCommands } = require("./loadCommands");
@@ -10,6 +13,7 @@ const { getSettings } = require("./db");
 const { getMemberTier, meetsTier } = require("./permissions");
 const { startScheduler } = require("./scheduler");
 const { autoRegisterCommands } = require("./autoRegister");
+const { startProjectBuyWatcher } = require("./audit/projectBuyWatcher");
 
 const { DISCORD_TOKEN } = process.env;
 
@@ -60,6 +64,7 @@ client.once("ready", async () => {
   // No-ops if commands are already up to date — no unnecessary API calls.
   await autoRegisterCommands(commands);
   startScheduler(client);
+  startProjectBuyWatcher(client);
 });
 
 // Tries to tell the person something went wrong, but never lets that
