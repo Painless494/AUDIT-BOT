@@ -11,12 +11,16 @@
 //      auth endpoint for permission; pusher-js handles that and the decryption).
 //   3. Events arrive as the data of the changed object(s).
 //
-// The Pusher app key, cluster and auth URL below are the game's public values.
-// They can be overridden with PNW_PUSHER_KEY / PNW_PUSHER_CLUSTER /
-// PNW_PUSHER_AUTH_URL in .env if the game ever changes them.
+// The game runs its OWN Pusher-compatible socket server (it is not on
+// Pusher's hosted service), so we must point the client at that server's
+// address. The values below can be overridden in .env if the game changes them:
+//   PNW_PUSHER_KEY, PNW_PUSHER_HOST, PNW_PUSHER_PORT, PNW_PUSHER_AUTH_URL
 
 const API_BASE = "https://api.politicsandwar.com/subscriptions/v1";
 const PUSHER_KEY = process.env.PNW_PUSHER_KEY || "a22734a47847a64386c8";
+const PUSHER_HOST = process.env.PNW_PUSHER_HOST || "socket.politicsandwar.com";
+const PUSHER_PORT = Number(process.env.PNW_PUSHER_PORT) || 443;
+// Required by the client library but ignored when a host is set.
 const PUSHER_CLUSTER = process.env.PNW_PUSHER_CLUSTER || "mt1";
 const AUTH_URL = process.env.PNW_PUSHER_AUTH_URL || `${API_BASE}/auth`;
 
@@ -58,9 +62,16 @@ async function openNationUpdateStream({ onObjects, onStateChange }) {
   }
 
   const channelName = await fetchChannelName("nation", "update");
+  console.log(`[projectBuy] Opening live feed at ${PUSHER_HOST}:${PUSHER_PORT}...`);
 
   const pusher = new Pusher(PUSHER_KEY, {
     cluster: PUSHER_CLUSTER,
+    wsHost: PUSHER_HOST,
+    wssPort: PUSHER_PORT,
+    wsPort: PUSHER_PORT,
+    forceTLS: true,
+    enabledTransports: ["ws", "wss"],
+    disableStats: true,
     channelAuthorization: {
       endpoint: AUTH_URL,
       transport: "ajax",
