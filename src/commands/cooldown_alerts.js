@@ -26,7 +26,7 @@ function timerLine(nation) {
 function setupWarnings(config) {
   const problems = [];
   if (!config.projectEnabled && !config.cityEnabled) problems.push("both alert types are OFF");
-  if (!config.roleId) problems.push("no role is set");
+  if (!config.roleId && !config.noPing) problems.push("no role is set (or choose no_ping to post without pinging)");
   if (!config.channelId) problems.push("no channel is set");
   if (config.nations.length === 0) problems.push("no nations are being watched");
   return problems.length > 0
@@ -38,7 +38,7 @@ function settingsLines(config) {
   return (
     `**Project alerts:** ${onOff(config.projectEnabled)}\n` +
     `**City alerts:** ${onOff(config.cityEnabled)}\n` +
-    `**Role to ping:** ${config.roleId ? `<@&${config.roleId}>` : "Not set"}\n` +
+    `**Role to ping:** ${config.noPing ? "🔕 None (no ping)" : config.roleId ? `<@&${config.roleId}>` : "Not set"}\n` +
     `**Alert channel:** ${config.channelId ? `<#${config.channelId}>` : "Not set"}\n` +
     `**Watched nations:** ${config.nations.length}`
   );
@@ -56,6 +56,7 @@ module.exports = {
         .addBooleanOption((opt) => opt.setName("project_alerts").setDescription("Alert when a watched nation can buy a project"))
         .addBooleanOption((opt) => opt.setName("city_alerts").setDescription("Alert when a watched nation can buy a city"))
         .addRoleOption((opt) => opt.setName("role").setDescription("The role to ping"))
+        .addBooleanOption((opt) => opt.setName("no_ping").setDescription("True = post alerts without pinging any role (removes the current role)"))
         .addChannelOption((opt) =>
           opt.setName("channel").setDescription("Where to post the alerts").addChannelTypes(ChannelType.GuildText)
         )
@@ -105,7 +106,17 @@ async function handleSetup(interaction, settings) {
 
   if (project !== null) config.projectEnabled = project;
   if (city !== null) config.cityEnabled = city;
-  if (role) config.roleId = role.id;
+  const noPing = interaction.options.getBoolean("no_ping");
+  if (role) {
+    config.roleId = role.id;
+    config.noPing = false; // choosing a role turns pinging back on
+  }
+  if (noPing === true) {
+    config.roleId = null;
+    config.noPing = true;
+  } else if (noPing === false && !role) {
+    config.noPing = false; // pinging is on again; a role still needs to be chosen
+  }
   if (channel) config.channelId = channel.id;
   saveSettings(interaction.guildId, settings);
 

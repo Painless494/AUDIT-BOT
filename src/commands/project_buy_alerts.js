@@ -81,8 +81,16 @@ module.exports = {
       if (project !== null) config.projectEnabled = project;
       if (city !== null) config.cityEnabled = city;
       if (channel) config.channelId = channel.id;
-      if (role) config.roleId = role.id;
-      if (noPing === true) config.roleId = null;
+      if (role) {
+        config.roleId = role.id;
+        config.noPing = false;
+      }
+      if (noPing === true) {
+        config.roleId = null;
+        config.noPing = true;
+      } else if (noPing === false && !role) {
+        config.noPing = false;
+      }
       saveSettings(interaction.guildId, live);
       refreshProjectBuyWatcher(); // start/stop right now instead of waiting up to a minute
 
@@ -94,7 +102,7 @@ module.exports = {
             .setColor(config.enabled ? 0x2ecc71 : 0xe74c3c)
             .setDescription(
               `${settingsLines(live)}\n\nWhen any member builds a project or city, the bot posts within a few seconds.` +
-                (noPing === true && live.cooldownAlerts?.roleId ? "\n\nℹ️ No ping will be sent (the cooldown role is not used while this is set)." : "") +
+                (config.noPing ? "\n\nℹ️ No role will be pinged for these alerts." : "") +
                 (warning ? `\n\n${warning}` : "")
             )
         ]
