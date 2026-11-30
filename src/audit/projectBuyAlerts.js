@@ -13,7 +13,7 @@
 // periodic snapshot runs as a safety net in case the live connection dropped.
 //
 // Settings live in settings.projectBuyAlerts:
-//   { enabled, projectEnabled, cityEnabled, channelId, roleId }
+//   { enabled, projectEnabled, cityEnabled, channelId, roleId, noPing }
 //   enabled = master switch; projectEnabled / cityEnabled pick which alerts.
 // Channel and role fall back to the /cooldown_alerts ones when left unset, so
 // these alerts land in the same place the cooldown alerts already do.
@@ -27,7 +27,7 @@ const COOLDOWN_HOURS = 120 * 2; // project cooldown: 120 turns x 2h = 10 days
 const FRESH_TURNS = 12; // a project older than this (24h) is never announced as "new"
 
 function ensureConfig(settings) {
-  const merged = { enabled: false, projectEnabled: true, cityEnabled: true, channelId: null, roleId: null, ...(settings.projectBuyAlerts || {}) };
+  const merged = { enabled: false, projectEnabled: true, cityEnabled: true, channelId: null, roleId: null, noPing: false, ...(settings.projectBuyAlerts || {}) };
   settings.projectBuyAlerts = merged;
   return merged;
 }
@@ -35,10 +35,17 @@ function ensureConfig(settings) {
 // Where alerts go: this feature's own setting first, then the cooldown alerts'.
 function resolveTarget(settings) {
   const config = ensureConfig(settings);
-  return {
-    channelId: config.channelId || settings.cooldownAlerts?.channelId || null,
-    roleId: config.roleId || settings.cooldownAlerts?.roleId || null
-  };
+  const cooldown = settings.cooldownAlerts || {};
+
+  // Explicit "no ping" (here, or on the cooldown alerts when we have no role
+  // of our own) means nobody is pinged.
+  let roleId;
+  if (config.noPing) roleId = null;
+  else if (config.roleId) roleId = config.roleId;
+  else if (cooldown.noPing) roleId = null;
+  else roleId = cooldown.roleId || null;
+
+  return { channelId: config.channelId || cooldown.channelId || null, roleId };
 }
 
 // The game's field name for each project key. Starts as "same as the key";

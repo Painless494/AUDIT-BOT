@@ -9,7 +9,8 @@
 // something), so the next expiry alerts again.
 //
 // Settings live in settings.cooldownAlerts:
-//   { projectEnabled, cityEnabled, roleId, channelId,
+//   { projectEnabled, cityEnabled, roleId, noPing, channelId,
+//     (noPing: true = post alerts without pinging anyone; no role needed)
 //     nations: [{ id, name }], alerted: { "nationId:project": true }, lastRunAt }
 
 const { EmbedBuilder } = require("discord.js");
@@ -27,6 +28,7 @@ function ensureConfig(settings) {
     projectEnabled: false,
     cityEnabled: false,
     roleId: null,
+    noPing: false,
     channelId: null,
     nations: [],
     alerted: {},
@@ -110,7 +112,7 @@ async function runCooldownAlertsForGuild(client, guild, settings) {
   const kinds = [];
   if (config.projectEnabled) kinds.push({ type: "project", field: "turns_since_last_project" });
   if (config.cityEnabled) kinds.push({ type: "city", field: "turns_since_last_city" });
-  if (kinds.length === 0 || !config.roleId || !config.channelId || config.nations.length === 0) return stats;
+  if (kinds.length === 0 || (!config.roleId && !config.noPing) || !config.channelId || config.nations.length === 0) return stats;
 
   const channel = guild.channels.cache.get(config.channelId);
   if (!channel) {
@@ -161,7 +163,7 @@ async function runCooldownAlertsForGuild(client, guild, settings) {
 
     try {
       await channel.send(
-        isFirstMessage
+        isFirstMessage && config.roleId && !config.noPing
           ? { content: `<@&${config.roleId}>`, embeds: [embed], allowedMentions: { roles: [config.roleId] } }
           : { embeds: [embed] }
       );
