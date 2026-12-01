@@ -86,3 +86,29 @@ data/                  <- where each server's settings get saved (auto-created)
 - `/view_scores` (Member)
 - `/view_mmr` (Member)
 - `/audit_history` (Member) — will be empty until Stage 2 adds real audits.
+
+
+## Auto-Clean (automatic message deletion)
+
+Deletes messages in chosen channels a set time after they are posted - every
+message has its own countdown. It is a general channel tool (recruitment,
+bot commands, temporary reports, activity feeds...), not tied to audits.
+**Administrators only.**
+
+Slash commands: `/autoclean enable | modify | disable | remove | view | list | exempt_user | exempt_role`
+Prefix commands: the same, e.g. `?autoclean enable #bot-commands 5m`, `?autoclean list`, `?autoclean help`
+
+- Times: `30s`, `5m`, `2h`, `1d`, `1h30m` (5 seconds to 30 days).
+- Pinned messages are kept by default (`keep_pinned` / `keep-pins` / `delete-pins`).
+- Exempt users and roles are never deleted. Exemptions apply to messages posted after they are added.
+- Only messages posted **after** Auto-Clean is enabled are deleted.
+- The bot needs **View Channel**, **Read Message History** and **Manage Messages** in the channel
+  (without Manage Messages it can only delete its own messages).
+- Settings and waiting messages are saved in `data/<serverId>.autoclean.json` (inside your volume).
+  After a restart the bot reloads them and also catches up on messages posted while it was offline.
+
+### Turning on the "?" commands
+Reading message text needs Discord's privileged **Message Content Intent**:
+Developer Portal -> your application -> **Bot** -> *Privileged Gateway Intents* -> enable **MESSAGE CONTENT INTENT**, then restart.
+If it isn't enabled the bot still starts normally (slash commands and Auto-Clean work) and logs how to enable it.
+Optional variables: `ENABLE_PREFIX_COMMANDS=false` (never try), `COMMAND_PREFIX=!` (use a different prefix than `?`).
