@@ -169,7 +169,7 @@ function buildIntroEmbed() {
         "💡 **Nation fields** accept an ID, name, profile link, or @mention.\n" +
         "💡 **Alliance fields** accept an ID, name, or page link — case-insensitive.\n" +
         "💡 **Permission tiers**: 🟢 Member · 🟡 Mentor · 🔵 Government · 🔴 Administrator\n" +
-        "💬 **Text commands**: every command also works as `@Bot !command` (e.g. `@Bot !help grand_audit` shows how to write one)."
+        "💬 **Text commands**: every command also works as `@Bot !command` (e.g. `@Bot !help grand_audit` shows how to write one). Type just `@Bot !grand_audit` and a form pops up to fill in."
     );
 }
 
