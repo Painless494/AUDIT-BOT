@@ -112,3 +112,23 @@ Reading message text needs Discord's privileged **Message Content Intent**:
 Developer Portal -> your application -> **Bot** -> *Privileged Gateway Intents* -> enable **MESSAGE CONTENT INTENT**, then restart.
 If it isn't enabled the bot still starts normally (slash commands and Auto-Clean work) and logs how to enable it.
 Optional variables: `ENABLE_PREFIX_COMMANDS=false` (never try), `COMMAND_PREFIX=!` (use a different prefix than `?`).
+
+
+## Text commands: `@Bot !command`
+
+Every slash command also works as text, by mentioning the bot and then using `!`:
+
+    @auditbot !help
+    @auditbot !grand_audit Jinx
+    @auditbot !grand_audit nation:Jinx verbose:yes
+    @auditbot !autoclean enable channel:#bot-commands duration:5m
+    @auditbot !help grand_audit        <- shows how to write that command
+
+- The @mention is required so the bot never reacts to other bots' `!` commands.
+- Same permission tiers as the slash commands. Options go in the order the slash menu lists them, or by name
+  (`name:value`). Use "quotes" around words that belong together. Sub-commands are typed first (`!vm_guard status`).
+- Private ("ephemeral") replies are sent to your DMs, because a text channel can't hide a message.
+- `!link_api_key` and `!set_project_order` are slash-only (they use private pop-up forms; an API key must never
+  be typed in a channel - if someone pastes one after `!link_api_key`, the bot deletes their message).
+- Needs no privileged intent: Discord always gives a bot the text of messages that mention it.
+- New commands work as text automatically; nothing to register.
