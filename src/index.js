@@ -16,6 +16,7 @@ const { autoRegisterCommands } = require("./autoRegister");
 const { startProjectBuyWatcher } = require("./audit/projectBuyWatcher");
 const autoClean = require("./channelTools/autoClean");
 const { handlePrefixMessage } = require("./prefixCommands");
+const { handleTextCommand } = require("./textCommands");
 
 const { DISCORD_TOKEN } = process.env;
 
@@ -167,6 +168,9 @@ function wireClient(client, prefixEnabled) {
   // and "?" commands are read from the same event.
   client.on("messageCreate", (message) => {
     autoClean.onMessageCreate(message).catch((error) => console.error("[autoClean] Error handling a message:", error.message));
+    // "@Bot !command" - every slash command as text. Needs no privileged intent
+    // (Discord always includes the text of messages that mention the bot).
+    handleTextCommand(message, commands).catch((error) => console.error("[textCommands] Error handling a command:", error));
     if (prefixEnabled) {
       handlePrefixMessage(message).catch((error) => console.error("[prefix] Error handling a command:", error));
     }
