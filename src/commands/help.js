@@ -20,7 +20,7 @@ const CATEGORIES = [
     color: 0x3498db,
     commands: [
       "grand_audit", "infrastructure_land", "build_slots_project",
-      "others", "my_audit", "audit_history"
+      "others", "my_audit", "audit_history", "failing_check"
     ]
   },
   {
@@ -36,32 +36,45 @@ const CATEGORIES = [
     ]
   },
   {
+    id: "projects",
+    label: "Projects & Cities",
+    emoji: "🏗️",
+    color: 0xf39c12,
+    commands: [
+      "city_project_timer", "city_project_timer_list",
+      "next_project", "view_project_order", "set_project_order", "reset_project_order",
+      "cooldown_alerts", "project_buy_alerts"
+    ]
+  },
+  {
     id: "notifications",
     label: "Notifications",
     emoji: "📣",
     color: 0xe67e22,
     commands: [
-      "notify_failing_nations", "project_buy_alerts",
+      "notify_failing_nations", "check_dms",
       "set_auto_notify", "set_auto_notify_tier", "view_auto_notify_tiers", "run_auto_notify",
       "set_scheduled_reports", "run_scheduled_reports"
     ]
   },
-
-{
-  id: "defaulters",
-  label: "Defaulter System",
-  emoji: "🚫",
-  color: 0xc0392b,
-  commands: [
-    "set_demotion_config",
-    "remove_protected_role",
-    "defaulter_status",
-    "demote_inactive",
-    "restore_member",
-    "view_defaulters"
-  ]
-},
-
+  {
+    id: "daily_ia",
+    label: "Daily Audit & IA",
+    emoji: "📋",
+    color: 0x8e44ad,
+    commands: ["run_daily_audit", "set_ia_config", "run_ia_check"]
+  },
+  {
+    id: "defaulters",
+    label: "Defaulter System",
+    emoji: "🚫",
+    color: 0xc0392b,
+    commands: [
+      "set_demotion_config", "remove_protected_role",
+      "defaulter_status", "demote_inactive", "restore_member", "view_defaulters",
+      "vm_guard"
+    ]
+  },
   {
     id: "tier_roles",
     label: "Tier Roles",
@@ -79,7 +92,8 @@ const CATEGORIES = [
     color: 0x2c3e50,
     commands: [
       "set_unsc_config", "view_unsc_config",
-      "preview_unsc_rotation", "run_unsc_rotation"
+      "preview_unsc_rotation", "run_unsc_rotation",
+      "announce_unsc_term", "set_unsc_last_run"
     ]
   },
   {
@@ -88,13 +102,15 @@ const CATEGORIES = [
     emoji: "⚙️",
     color: 0x95a5a6,
     commands: [
-      "set_alliance", "set_mmr", "view_mmr",
+      "view_config", "set_alliance", "set_mmr", "view_mmr",
       "set_audit_score", "view_scores",
       "set_grade_thresholds", "view_grade_thresholds",
+      "set_infra_cap", "view_infra_cap", "set_land_ratio",
       "set_warchest_policy", "set_resource_policy",
       "set_member_warchest", "view_member_warchest", "remove_member_warchest",
       "set_audit_channel", "set_activity_limit", "set_raid_policy",
       "set_role", "remove_role", "list_roles",
+      "export_settings", "import_settings",
       "reset_audit_settings", "prune_audit_history"
     ]
   },
@@ -108,6 +124,13 @@ const CATEGORIES = [
     ]
   },
   {
+    id: "channel_tools",
+    label: "Channel Tools",
+    emoji: "🧹",
+    color: 0x16a085,
+    commands: ["autoclean"]
+  },
+  {
     id: "utility",
     label: "Utility",
     emoji: "🛠️",
@@ -115,10 +138,21 @@ const CATEGORIES = [
     commands: [
       "help", "api_test", "view_mmr", "view_scores",
       "view_grade_thresholds", "view_tier_roles",
-      "view_auto_notify_tiers", "view_member_warchest", "view_unsc_config"
+      "view_auto_notify_tiers", "view_member_warchest", "view_unsc_config",
+      "view_infra_cap", "view_project_order"
     ]
   }
 ];
+
+// Safety net: any command that isn't listed above still shows up, under a
+// "More Commands" button, so a command can never be silently missing from /help.
+// (Better still, add it to the right category above.)
+function getCategories(commandMap) {
+  const listed = new Set(CATEGORIES.flatMap((c) => c.commands));
+  const unlisted = Object.keys(commandMap).filter((name) => !listed.has(name)).sort();
+  if (unlisted.length === 0) return CATEGORIES;
+  return [...CATEGORIES, { id: "more", label: "More Commands", emoji: "➕", color: 0x34495e, commands: unlisted }];
+}
 
 // Button custom IDs for each category
 function buttonId(categoryId) {
@@ -134,12 +168,14 @@ function buildIntroEmbed() {
       "Click a category button below to see its commands.\n\n" +
         "💡 **Nation fields** accept an ID, name, profile link, or @mention.\n" +
         "💡 **Alliance fields** accept an ID, name, or page link — case-insensitive.\n" +
-        "💡 **Permission tiers**: 🟢 Member · 🟡 Mentor · 🔵 Government · 🔴 Administrator"
+        "💡 **Permission tiers**: 🟢 Member · 🟡 Mentor · 🔵 Government · 🔴 Administrator\n" +
+        "💬 **Text commands**: every command also works as `@Bot !command` (e.g. `@Bot !help grand_audit` shows how to write one)."
     );
 }
 
-// Builds the category embed for a chosen category
-function buildCategoryEmbed(category, commandMap) {
+// Builds the embed(s) for a chosen category. A very long category is split
+// across more than one embed so it never goes over Discord's size limit.
+function buildCategoryEmbeds(category, commandMap) {
   const TIER_EMOJI = { member: "🟢", mentor: "🟡", government: "🔵", administrator: "🔴" };
 
   const lines = category.commands
@@ -149,19 +185,37 @@ function buildCategoryEmbed(category, commandMap) {
       return `${TIER_EMOJI[cmd.tier] ?? "⚪"} **/${name}** — ${cmd.desc}`;
     });
 
-  return new EmbedBuilder()
-    .setTitle(`${category.emoji} ${category.label}`)
-    .setColor(category.color)
-    .setDescription(lines.join("\n") || "No commands in this category.");
+  const pages = [];
+  let current = "";
+  for (const line of lines) {
+    if (current && current.length + line.length + 1 > 2900) {
+      pages.push(current);
+      current = "";
+    }
+    current += `${current ? "\n" : ""}${line}`;
+  }
+  pages.push(current || "No commands in this category.");
+  // Discord caps one message at 6000 characters of embeds: show at most two pages.
+  if (pages.length > 2) {
+    pages.length = 2;
+    pages[1] += "\n…and more. Start typing `/` to see every command.";
+  }
+
+  return pages.map((description, i) =>
+    new EmbedBuilder()
+      .setTitle(`${category.emoji} ${category.label}${i > 0 ? " (continued)" : ""}`)
+      .setColor(category.color)
+      .setDescription(description)
+  );
 }
 
 // Discord allows max 5 buttons per ActionRow and max 5 rows per message (25 total).
-// We have 8 categories — fits in 2 rows of 4 and 4.
-function buildButtonRows(activeCategoryId) {
+// 4 buttons per row keeps this comfortably inside Discord's limits as categories are added.
+function buildButtonRows(activeCategoryId, categories) {
   const rows = [];
   const CHUNK_SIZE = 4;
-  for (let i = 0; i < CATEGORIES.length; i += CHUNK_SIZE) {
-    const chunk = CATEGORIES.slice(i, i + CHUNK_SIZE);
+  for (let i = 0; i < categories.length; i += CHUNK_SIZE) {
+    const chunk = categories.slice(i, i + CHUNK_SIZE);
     const row = new ActionRowBuilder().addComponents(
       chunk.map((cat) =>
         new ButtonBuilder()
@@ -205,7 +259,7 @@ module.exports = {
 
     await interaction.reply({
       embeds: [buildIntroEmbed()],
-      components: buildButtonRows(null),
+      components: buildButtonRows(null, getCategories(commandMap)),
       flags: MessageFlags.Ephemeral
     });
 
@@ -217,16 +271,17 @@ module.exports = {
   // Called from index.js when a help category button is clicked
   async handleButton(interaction) {
     const categoryId = interaction.customId.replace("help_cat_", "");
-    const category = CATEGORIES.find((c) => c.id === categoryId);
-    if (!category) return;
 
     const { loadCommands } = require("../loadCommands");
     const commands = loadCommands();
     const commandMap = buildCommandMap(commands);
+    const categories = getCategories(commandMap);
+    const category = categories.find((c) => c.id === categoryId);
+    if (!category) return;
 
     await interaction.update({
-      embeds: [buildCategoryEmbed(category, commandMap)],
-      components: buildButtonRows(categoryId)
+      embeds: buildCategoryEmbeds(category, commandMap),
+      components: buildButtonRows(categoryId, categories)
     });
   }
 };
