@@ -23,6 +23,7 @@ const { getSettings } = require("./db");
 const { getMemberTier, meetsTier } = require("./permissions");
 const { tokenize, parseOptions, getJson, normalizeName, usageLine, optionLines, UsageError, TYPE } = require("./textOptions");
 const { TextInteraction, TextModeUnsupported } = require("./textInteraction");
+const { startForm } = require("./textForms");
 
 const ALIASES = { commands: "help", h: "help", "?": "help" };
 
@@ -36,9 +37,6 @@ const BLOCKED = {
 };
 // If someone pastes a secret after a blocked command, remove their message.
 const DELETE_IF_EXTRA_TEXT = new Set(["link_api_key"]);
-
-// Commands whose private (ephemeral) reply is fine to show in the channel if a DM isn't possible.
-const PUBLIC_FALLBACK_OK = new Set(["help", "member_list"]);
 
 const TIER_EMOJI = { member: "🟢", mentor: "🟡", government: "🔵", administrator: "🔴" };
 
@@ -103,7 +101,7 @@ function commandHelpEmbed(command, name, message) {
       }
     }
   }
-  lines.push("", "💡 Give options in order, or by name like `nation:Jinx`. Use \"quotes\" around words that go together.");
+  lines.push("", `💡 Type just \`@${bot} !${name}\` and a form pops up to fill in. Or give options in order, or by name like \`nation:Jinx\`; use "quotes" around words that go together.`);
 
   let description = lines.join("\n");
   if (description.length > 3900) description = `${description.slice(0, 3850)}\n…`;
@@ -198,28 +196,48 @@ async function handleTextCommand(message, commands) {
   }
 
   const json = getJson(command);
-  let parsed;
-  try {
-    parsed = await parseOptions(json, tokens, { guild: message.guild, client: message.client, message });
-  } catch (error) {
-    if (error instanceof UsageError) {
-      await say(message, { embeds: [usageProblemEmbed(error, json, message)] });
-      return;
+
+  // Reads the typed words and runs the command. Returns { ok: true } (it ran, or we
+  // already told the person why not) or { ok: false, error } for a mistake in what was typed.
+  async function parseAndRun(words) {
+    let parsed;
+    try {
+      parsed = await parseOptions(json, words, { guild: message.guild, client: message.client, message });
+    } catch (error) {
+      if (error instanceof UsageError) return { ok: false, error };
+      throw error;
     }
-    throw error;
+
+    const interaction = new TextInteraction(message, name, parsed);
+    try {
+      await command.execute(interaction, getSettings(message.guild.id), commands);
+    } catch (error) {
+      if (error instanceof TextModeUnsupported) {
+        await say(message, `📝 **\`!${name}\`** needs ${error.message.replace(/ aren't available.*/, "")}, which only works as a slash command. Please use **\`/${name}\`** instead.`);
+        return { ok: true };
+      }
+      console.error(`Error running !${name}:`, error);
+      await say(message, "⚠️ Something went wrong running that command. Please try again.");
+    }
+    return { ok: true };
   }
 
-  const interaction = new TextInteraction(message, name, parsed, { publicFallbackOk: PUBLIC_FALLBACK_OK.has(name) });
-  try {
-    await command.execute(interaction, settings, commands);
-  } catch (error) {
-    if (error instanceof TextModeUnsupported) {
-      await say(message, `📝 **\`!${name}\`** needs ${error.message.replace(/ aren't available.*/, "")}, which only works as a slash command. Please use **\`/${name}\`** instead.`);
-      return;
-    }
-    console.error(`Error running !${name}:`, error);
-    await say(message, "⚠️ Something went wrong running that command. Please try again.");
+  const outcome = await parseAndRun(tokens);
+  if (outcome.ok) return;
+
+  // Missing required values, or a sub-command not chosen yet -> offer a form.
+  const problem = outcome.error;
+  if (problem.code === "missing" || problem.code === "needs_sub") {
+    await startForm({
+      message,
+      name,
+      error: problem,
+      run: parseAndRun,
+      describeError: (error) => usageProblemEmbed(error, json, message)
+    });
+    return;
   }
+  await say(message, { embeds: [usageProblemEmbed(problem, json, message)] });
 }
 
 module.exports = { handleTextCommand, readTrigger, levenshtein };

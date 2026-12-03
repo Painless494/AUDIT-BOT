@@ -29,11 +29,17 @@ const TYPE_NAME = {
 
 // A mistake in what the person typed. `leaf` is the (sub)command it was for,
 // so the reply can show how to write it correctly.
+//   extra.code: "missing" (required values not given - the bot offers a form),
+//               "needs_sub" (a sub-command wasn't chosen - the bot offers a menu),
+//               "attach" (a file must be attached), or undefined (just an error).
 class UsageError extends Error {
-  constructor(message, leaf, path) {
+  constructor(message, leaf, path, extra = {}) {
     super(message);
     this.leaf = leaf || null;
     this.path = path || [];
+    this.code = extra.code || null;
+    this.missing = extra.missing || [];
+    this.partial = extra.partial || {}; // what was already typed, as text, to pre-fill a form
   }
 }
 
@@ -114,9 +120,27 @@ function idFrom(raw, kind) {
   return null;
 }
 
+// Looks a person up by name among this server's members (used when no ID/mention was given).
+async function findMemberByName(raw, env) {
+  const name = String(raw).trim().replace(/^@/, "");
+  if (!name || !env.guild.members.search) return null;
+  try {
+    const found = await env.guild.members.search({ query: name, limit: 10 });
+    const list = [...found.values()];
+    const lower = name.toLowerCase();
+    const exact = list.filter((m) =>
+      [m.user && m.user.username, m.displayName, m.nickname, m.user && m.user.globalName].some((n) => n && String(n).toLowerCase() === lower)
+    );
+    const pick = exact.length === 1 ? exact[0] : list.length === 1 ? list[0] : null;
+    return pick ? { user: pick.user, member: pick } : null;
+  } catch (error) {
+    return null;
+  }
+}
+
 async function findUser(raw, env) {
   const id = idFrom(raw, "user");
-  if (!id) return null;
+  if (!id) return findMemberByName(raw, env);
   try {
     const user = await env.client.users.fetch(id);
     let member = null;
@@ -214,7 +238,7 @@ function resolveLeaf(json, tokens) {
 
   const names = (list) => list.filter((o) => o.type === TYPE.SUB || o.type === TYPE.GROUP).map((o) => `\`${o.name}\``).join(", ");
   const first = tokens[0];
-  if (!first) throw new UsageError(`Which part? Choose one of: ${names(top)}.`, json, []);
+  if (!first) throw new UsageError(`Which part? Choose one of: ${names(top)}.`, json, [], { code: "needs_sub" });
   const node = top.find((o) => (o.type === TYPE.SUB || o.type === TYPE.GROUP) && normalizeName(o.name) === normalizeName(first));
   if (!node) throw new UsageError(`I don't know "${first}" here. Choose one of: ${names(top)}.`, json, []);
 
@@ -222,7 +246,7 @@ function resolveLeaf(json, tokens) {
 
   const second = tokens[1];
   const inner = node.options || [];
-  if (!second) throw new UsageError(`Which part of **${node.name}**? Choose one of: ${names(inner)}.`, node, [node.name]);
+  if (!second) throw new UsageError(`Which part of **${node.name}**? Choose one of: ${names(inner)}.`, node, [node.name], { code: "needs_sub" });
   const subNode = inner.find((o) => normalizeName(o.name) === normalizeName(second));
   if (!subNode) throw new UsageError(`I don't know "${second}" under **${node.name}**. Choose one of: ${names(inner)}.`, node, [node.name]);
   return { leaf: subNode, group: node.name, sub: subNode.name, rest: tokens.slice(2), path: [node.name, subNode.name] };
@@ -266,6 +290,7 @@ async function parseOptions(json, tokens, env) {
       if (lastString) {
         const entry = values.get(lastString.name);
         entry.value = `${entry.value} ${token}`;
+        entry.raw = entry.value;
         continue;
       }
       throw fail(`Too many values - I didn't know what to do with "${token}".`);
@@ -277,11 +302,12 @@ async function parseOptions(json, tokens, env) {
       if (result.soft && lastString) {
         const entry = values.get(lastString.name);
         entry.value = `${entry.value} ${token}`;
+        entry.raw = entry.value;
         continue;
       }
       throw fail(result.error);
     }
-    values.set(option.name, { type: option.type, value: result.value, extra: result.extra });
+    values.set(option.name, { type: option.type, value: result.value, extra: result.extra, raw: token });
     nextFree += 1;
     if (option.type === TYPE.STRING && !(option.choices && option.choices.length)) lastString = option;
     else lastString = null;
@@ -292,7 +318,7 @@ async function parseOptions(json, tokens, env) {
     const option = byName.get(key);
     const result = await convertValue(option, raw, env);
     if (!result.ok) throw fail(result.error);
-    values.set(option.name, { type: option.type, value: result.value, extra: result.extra });
+    values.set(option.name, { type: option.type, value: result.value, extra: result.extra, raw });
   }
 
   // 4) a file attached to the message
@@ -302,6 +328,7 @@ async function parseOptions(json, tokens, env) {
   }
 
   // 5) text limits, then required options
+  const missing = [];
   for (const option of defs) {
     const entry = values.get(option.name);
     if (entry && option.type === TYPE.STRING) {
@@ -309,14 +336,42 @@ async function parseOptions(json, tokens, env) {
       if (lengthError) throw fail(lengthError);
     }
     if (!entry && option.required) {
-      throw fail(option.type === TYPE.ATTACHMENT ? `Attach the file to your message (**${option.name}**).` : `Missing **${option.name}**.`);
+      if (option.type === TYPE.ATTACHMENT) {
+        throw new UsageError(`Attach the file to your message (**${option.name}**).`, leaf, path, { code: "attach" });
+      }
+      missing.push(option.name);
     }
+  }
+  if (missing.length > 0) {
+    const partial = {};
+    for (const [name, entry] of values) {
+      if (entry.type !== TYPE.ATTACHMENT) partial[name] = entry.raw != null ? String(entry.raw) : String(entry.value);
+    }
+    throw new UsageError(
+      `Missing ${missing.map((n) => `**${n}**`).join(", ")}.`,
+      leaf, path, { code: "missing", missing, partial }
+    );
   }
 
   return { values, group, sub, leaf, path };
 }
 
 // --- showing how to write a command -------------------------------------------------
+
+// Every runnable (sub)command under a node, with its full path: [{ path, leaf }].
+function listLeaves(node, base = []) {
+  const found = [];
+  for (const child of node.options || []) {
+    if (child.type === TYPE.SUB) found.push({ path: [...base, child.name], leaf: child });
+    else if (child.type === TYPE.GROUP) found.push(...listLeaves(child, [...base, child.name]));
+  }
+  return found;
+}
+
+// The options a person fills in for a (sub)command, in order (files can't go in a form).
+function fieldDefs(leaf) {
+  return (leaf.options || []).filter((o) => o.type >= TYPE.STRING && o.type !== TYPE.ATTACHMENT);
+}
 
 function usageLine(json, leaf, path, botName) {
   const defs = (leaf.options || []).filter((o) => o.type >= TYPE.STRING);
@@ -334,4 +389,4 @@ function optionLines(leaf) {
     });
 }
 
-module.exports = { TYPE, UsageError, tokenize, parseOptions, getJson, normalizeName, usageLine, optionLines, resolveLeaf };
+module.exports = { TYPE, TYPE_NAME, UsageError, tokenize, parseOptions, getJson, normalizeName, usageLine, optionLines, resolveLeaf, listLeaves, fieldDefs };

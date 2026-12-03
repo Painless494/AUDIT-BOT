@@ -8,14 +8,34 @@
 // drifting apart.
 //
 // Differences that text can't avoid, handled here:
-//  - Private ("ephemeral") replies: there is no such thing in a text channel, so
-//    they are sent to the person's DMs instead (with a short note in the channel).
+//  - Private ("ephemeral") replies: a text channel can't hide a message, so they are
+//    simply posted in the channel. (Only /help and /unlink_api_key use them, and
+//    neither shows anything secret. Commands that DO handle secrets are refused as
+//    text - see BLOCKED in textCommands.js.)
+//  - Buttons on a text-command reply only work for the person who asked (see
+//    textMessageOwner), so one person can't flip another person's /help page.
 //  - Pop-up forms (modals): not possible - the person is told to use the slash command.
 
 const EPHEMERAL_BIT = 64;
 
 // Thrown when a command needs something only a real slash command can do.
 class TextModeUnsupported extends Error {}
+
+// Remembers who asked for a reply that has buttons/menus, so index.js can stop
+// other people from using them. (In memory only; forgotten on restart.)
+const messageOwners = new Map();
+const MAX_OWNERS = 500;
+
+function rememberOwner(messageId, userId) {
+  if (!messageId) return;
+  messageOwners.delete(messageId);
+  messageOwners.set(messageId, userId);
+  while (messageOwners.size > MAX_OWNERS) messageOwners.delete(messageOwners.keys().next().value);
+}
+
+function textMessageOwner(messageId) {
+  return messageOwners.get(messageId) || null;
+}
 
 function flagsNumber(flags) {
   if (flags == null) return 0;
@@ -123,8 +143,7 @@ class TextOptions {
 
 class TextInteraction {
   // message: the message that triggered it; parsed: result of parseOptions;
-  // opts.publicFallbackOk: if a private reply can't be DM'd, show it in the channel instead.
-  constructor(message, commandName, parsed, opts = {}) {
+  constructor(message, commandName, parsed) {
     this.message = message;
     this.commandName = commandName;
     this.options = new TextOptions(parsed);
@@ -145,9 +164,6 @@ class TextInteraction {
     this.isTextCommand = true;
     this._main = null; // the message that stands for "the reply"
     this._publicSent = false; // has anything been posted in the channel yet?
-    this._noticeSent = false;
-    this._dmFailed = false;
-    this._publicFallbackOk = !!opts.publicFallbackOk;
   }
 
   // --- what kind of interaction is this? ---
@@ -177,45 +193,12 @@ class TextInteraction {
     return this.channel.send(body);
   }
 
-  async _notice(text) {
-    try {
-      await this.message.reply({ content: text, allowedMentions: { repliedUser: false }, failIfNotExists: false });
-    } catch (error) {
-      try { await this.channel.send({ content: text }); } catch (sendError) { /* nothing more we can do */ }
-    }
-  }
-
-  async _dm(body) {
-    if (!this._dmFailed) {
-      try {
-        const sent = await this.user.send(body);
-        if (!this._noticeSent) {
-          this._noticeSent = true;
-          await this._notice("📬 I've sent that to your DMs.");
-        }
-        return sent;
-      } catch (error) {
-        this._dmFailed = true;
-      }
-    }
-    if (this._publicFallbackOk) {
-      const sent = await this._publicSend(body, !this._publicSent);
-      this._publicSent = true;
-      return sent;
-    }
-    if (!this._noticeSent) {
-      this._noticeSent = true;
-      await this._notice("❌ That reply is private, but I couldn't send you a DM (your DMs may be closed). Please use the slash command instead.");
-    }
-    // Hand back something harmless so the command can carry on without crashing.
-    return { id: null, edit: async () => null, delete: async () => null, createMessageComponentCollector: () => ({ on() {} }) };
-  }
-
-  async _deliver(payload, ephemeral) {
+  // Posts a reply (the first one answers the person's message; later ones are plain posts).
+  async _deliver(payload) {
     const body = cleanPayload(payload);
-    if (ephemeral) return this._dm(body);
     const sent = await this._publicSend(body, !this._publicSent);
     this._publicSent = true;
+    if (body.components && body.components.length > 0) rememberOwner(sent && sent.id, this.user.id);
     return sent;
   }
 
@@ -223,7 +206,7 @@ class TextInteraction {
     if (this.replied || this.deferred) throw new Error("The reply to this interaction has already been sent or deferred.");
     this.deferred = true;
     this.ephemeral = isEphemeral(options);
-    if (!this.ephemeral && this.channel && typeof this.channel.sendTyping === "function") {
+    if (this.channel && typeof this.channel.sendTyping === "function") {
       this.channel.sendTyping().catch(() => {});
     }
     return undefined;
@@ -233,7 +216,7 @@ class TextInteraction {
     if (this.replied || this.deferred) throw new Error("The reply to this interaction has already been sent or deferred.");
     this.replied = true;
     this.ephemeral = isEphemeral(payload);
-    this._main = await this._deliver(payload, this.ephemeral);
+    this._main = await this._deliver(payload);
     return this._main;
   }
 
@@ -243,23 +226,23 @@ class TextInteraction {
       const body = cleanPayload(payload);
       delete body.failIfNotExists;
       this._main = await this._main.edit(body);
+      if (body.components && body.components.length > 0) rememberOwner(this._main && this._main.id, this.user.id);
       return this._main;
     }
     this.replied = true;
-    this._main = await this._deliver(payload, this.ephemeral);
+    this._main = await this._deliver(payload);
     return this._main;
   }
 
   async followUp(payload) {
     if (!this.replied && !this.deferred) throw new Error("The reply to this interaction has not been sent or deferred.");
-    const ephemeral = isEphemeral(payload);
     // Right after deferring, the first follow-up becomes the reply itself (as on Discord).
     if (this.deferred && !this._main) {
       this.replied = true;
-      this._main = await this._deliver(payload, ephemeral || this.ephemeral);
+      this._main = await this._deliver(payload);
       return this._main;
     }
-    return this._deliver(payload, ephemeral);
+    return this._deliver(payload);
   }
 
   async deleteReply() {
@@ -281,4 +264,4 @@ class TextInteraction {
   }
 }
 
-module.exports = { TextInteraction, TextOptions, TextModeUnsupported, isEphemeral, cleanPayload };
+module.exports = { TextInteraction, TextOptions, TextModeUnsupported, isEphemeral, cleanPayload, textMessageOwner };

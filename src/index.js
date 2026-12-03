@@ -17,6 +17,7 @@ const { startProjectBuyWatcher } = require("./audit/projectBuyWatcher");
 const autoClean = require("./channelTools/autoClean");
 const { handlePrefixMessage } = require("./prefixCommands");
 const { handleTextCommand } = require("./textCommands");
+const { textMessageOwner } = require("./textInteraction");
 
 const { DISCORD_TOKEN } = process.env;
 
@@ -118,6 +119,12 @@ function wireClient(client, prefixEnabled) {
       }
 
       if (interaction.isButton()) {
+        // Buttons on a reply to an "@Bot !command" belong to the person who asked.
+        const owner = interaction.message ? textMessageOwner(interaction.message.id) : null;
+        if (owner && owner !== interaction.user.id) {
+          await safeErrorReply(interaction, "🔒 Only the person who ran that command can use its buttons. Type `@Bot !help` to get your own.");
+          return;
+        }
         // Find a handler whose prefix matches this button's custom ID
         for (const [prefix, handler] of buttonHandlers.entries()) {
           if (interaction.customId.startsWith(prefix)) {
