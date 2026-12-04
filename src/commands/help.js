@@ -41,7 +41,7 @@ const CATEGORIES = [
     emoji: "🏗️",
     color: 0xf39c12,
     commands: [
-      "city_project_timer", "city_project_timer_list",
+      "city_project_timer", "city_project_timer_list", "project_check",
       "next_project", "view_project_order", "set_project_order", "reset_project_order",
       "cooldown_alerts", "project_buy_alerts"
     ]
