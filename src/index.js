@@ -106,6 +106,19 @@ function wireClient(client, prefixEnabled) {
 
   client.on("interactionCreate", async (interaction) => {
     try {
+      // Type-ahead suggestions for options that have them (e.g. /project_check).
+      if (interaction.isAutocomplete && interaction.isAutocomplete()) {
+        const command = commands.get(interaction.commandName);
+        if (command && command.autocomplete) {
+          try {
+            await command.autocomplete(interaction);
+          } catch (error) {
+            console.error(`Error in autocomplete for ${interaction.commandName}:`, error.message);
+          }
+        }
+        return;
+      }
+
       if (interaction.isModalSubmit()) {
         const handler = modalHandlers.get(interaction.customId);
         if (!handler) return;
