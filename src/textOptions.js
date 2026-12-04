@@ -95,7 +95,7 @@ function matchChoice(option, raw) {
   const found = option.choices.find((c) => String(c.name).toLowerCase() === wanted || String(c.value).toLowerCase() === wanted);
   if (!found) {
     const list = option.choices.map((c) => `\`${c.name}\``).join(", ");
-    return { ok: false, error: `**${option.name}** must be one of: ${list}.` };
+    return { ok: false, soft: true, error: `**${option.name}** must be one of: ${list}.` };
   }
   return { ok: true, value: found.value };
 }
