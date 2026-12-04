@@ -93,7 +93,7 @@ async function fetchAllianceProjectState(allianceId) {
     query AllianceProjects($alliance: [Int], $page: Int) {
       nations(alliance_id: $alliance, first: 50, page: $page) {
         paginatorInfo { hasMorePages }
-        data { id nation_name num_cities alliance_id alliance_position vacation_mode_turns turns_since_last_project turns_since_last_city projects ${fields.join(" ")} }
+        data { id nation_name leader_name discord discord_id num_cities alliance_id alliance_position vacation_mode_turns turns_since_last_project turns_since_last_city projects ${fields.join(" ")} }
       }
     }`;
 
@@ -232,6 +232,7 @@ module.exports = {
   ensureConfig,
   resolveTarget,
   builtKeys,
+  projectField: (key) => fieldFor[key],
   rememberedEntry,
   fetchAllianceProjectState,
   fetchOneNation,
