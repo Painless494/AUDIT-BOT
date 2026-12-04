@@ -127,8 +127,22 @@ Every slash command also works as text, by mentioning the bot and then using `!`
 - The @mention is required so the bot never reacts to other bots' `!` commands.
 - Same permission tiers as the slash commands. Options go in the order the slash menu lists them, or by name
   (`name:value`). Use "quotes" around words that belong together. Sub-commands are typed first (`!vm_guard status`).
-- Private ("ephemeral") replies are sent to your DMs, because a text channel can't hide a message.
+- Replies that are private as slash commands (`/help`, `/unlink_api_key`) are simply posted in the channel; buttons on a text reply only work for the person who asked.
 - `!link_api_key` and `!set_project_order` are slash-only (they use private pop-up forms; an API key must never
   be typed in a channel - if someone pastes one after `!link_api_key`, the bot deletes their message).
 - Needs no privileged intent: Discord always gives a bot the text of messages that mention it.
+- **Forms:** type a command with nothing after it (`@auditbot !grand_audit`) and the bot replies with a
+  **📝 Fill in form** button; click it, fill in the pop-up, and the command runs. Commands with sub-commands
+  (`@auditbot !autoclean`) first show a menu to choose the action. Wrong values bring the form back pre-filled.
+  Only the person who typed the command can use its form. (Discord only allows pop-ups as the answer to a click,
+  never directly from a typed message - hence the button.)
 - New commands work as text automatically; nothing to register.
+
+
+## Project check (`/project_check`)
+
+Lists which alliance members have a project and which don't, e.g. `/project_check project:Iron Dome`
+(or `@Bot !project_check iron dome`). Type-ahead suggests project names; partial names and aliases work.
+Two tabs (✅ Have / ❌ Missing), biggest nations first, with city counts and Discord mentions, paged 15 at a time.
+🔄 Refresh re-reads the game data (results are otherwise cached for a minute to save API requests).
+Needs mentor permission or higher.
